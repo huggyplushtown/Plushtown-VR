@@ -321,7 +321,7 @@ function move(dt, orientation) {
 }
 
 // ---------- Bots ----------
-const BOT_COUNT = 5;
+const BOT_COUNT = 15;
 let bots_made = 0, sun;
 const UP = THREE.Object3D.DEFAULT_UP;
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -352,6 +352,24 @@ function nameTag(text) {
   return sprite;
 }
 
+// Bends an arm at the middle: lots of bend when the hand is close, straight when stretched out
+function bendArm(mesh, side, turn) {
+  const geo = mesh.geometry, pos = geo.attributes.position;
+  geo.userData.base ??= pos.array.slice();
+  mesh.frustumCulled = false;
+  const base = geo.userData.base, length = mesh.scale.y;
+  const amount = Math.max(0.03, Math.sqrt(Math.max(0, 0.8 * 0.8 - length * length)) * 0.4);
+  // elbows point out, down and back
+  const elbow = new THREE.Vector3(side, -0.5, 0.5).applyQuaternion(turn)
+    .applyQuaternion(mesh.quaternion.clone().invert()).setY(0).normalize();
+  for (let i = 0; i < pos.count; i++) {
+    const y = base[i * 3 + 1], s = Math.sin(Math.PI * (y + 0.5)) * amount;
+    pos.setXYZ(i, base[i * 3] + elbow.x * s / mesh.scale.x, y, base[i * 3 + 2] + elbow.z * s / mesh.scale.z);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+}
+
 class Bot {
   constructor(name, color) {
     const fur = new THREE.MeshLambertMaterial({ color });
@@ -375,7 +393,7 @@ class Bot {
 
     this.hands = [-1, 1].map(side => {
       const mesh = part(scene, fur, HAND_R, HAND_R, HAND_R, 0, 0, 0);
-      const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1, 8), fur);
+      const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1, 8, 12), fur);
       scene.add(arm);
       return { side, mesh, arm, pos: mesh.position, from: new THREE.Vector3(), to: new THREE.Vector3(), t: 1 };
     });
@@ -416,6 +434,17 @@ class Bot {
   }
 
   update(dt, time, others, player) {
+    if (this.carried) {                 // dangling from the monster's hand
+      this.pos.copy(this.carried);
+      this.pos.y += 0.46;
+      this.vel.set(0, 0, 0);
+      this.stun = 0.5;
+      this.animate(dt, time, false, false);
+      this.react(time);
+      this.head.visible = !this.headOff;
+      this.hands.forEach(h => h.mesh.visible = h.arm.visible = !h.off);
+      return;
+    }
     this.timer -= dt;
     this.stun = Math.max(0, this.stun - dt);
     if (this.timer <= 0 && !this.headOff) this.think(others, player);
@@ -539,6 +568,7 @@ class Bot {
     const thin = this.tug?.arm === h ? Math.max(0.4, 1.4 - gap.length()) : 1;
     h.arm.scale.set(thin, gap.length(), thin);
     h.arm.quaternion.setFromUnitVectors(UP, gap.normalize());
+    bendArm(h.arm, h.side, new THREE.Quaternion().setFromAxisAngle(UP, this.yaw));
   }
 
   flee(player) {
@@ -576,14 +606,14 @@ class Bot {
       }                                 // otherwise the hand stays planted
 
       const gap = h.pos.clone().sub(shoulder);
-      h.arm.position.copy(shoulder).addScaledVector(gap, 0.5);
-      h.arm.scale.y = gap.length();
-      h.arm.quaternion.setFromUnitVectors(UP, gap.normalize());
+      this.limb(h);
     }
   }
 }
 
-const bots = [['Banana', 0x8b4a2b], ['Mango', 0xd9822b], ['Coco', 0x3b6fd1], ['Kiwi', 0x8a3fb8], ['Pip', 0xc0392b]]
+const bots = [['Banana', 0x8b4a2b], ['Mango', 0xd9822b], ['Coco', 0x3b6fd1], ['Kiwi', 0x8a3fb8], ['Pip', 0xc0392b],
+  ['Waffle', 0xd9a066], ['Bean', 0x2f8f4e], ['Noodle', 0xf0c808], ['Pickle', 0x6a994e], ['Mochi', 0xf4acb7],
+  ['Taco', 0xe76f51], ['Blueberry', 0x4361ee], ['Peanut', 0xb08968], ['Gumdrop', 0x9b5de5], ['Nugget', 0xf4a261]]
   .slice(0, BOT_COUNT).map(([n, c]) => new Bot(n, c));
 
 function updateBots(dt, time, player) {
@@ -640,7 +670,7 @@ scene.add(torso);
 // Hands and arms
 const arms = hands.map(h => {
   h.mesh.material = skin;
-  return add(scene, new THREE.CylinderGeometry(0.05, 0.05, 1, 8), navy, 0, 0, 0);
+  return add(scene, new THREE.CylinderGeometry(0.05, 0.05, 1, 8, 12), navy, 0, 0, 0);
 });
 
 const headTurn = new THREE.Quaternion();
@@ -673,6 +703,7 @@ function updateAvatar(pose) {
     arms[i].position.copy(shoulder).addScaledVector(gap, 0.5);
     arms[i].scale.y = gap.length();
     arms[i].quaternion.setFromUnitVectors(UP, gap.normalize());
+    bendArm(arms[i], side, torso.quaternion);
   });
   updateForm();
 }
@@ -771,18 +802,48 @@ function oval(parent, material, sx, sy, sz, x, y, z) {
   return m;
 }
 
-function plushHead(parent) {
-  oval(parent, plushPurple, 0.21, 0.23, 0.2, 0, 0, 0);
+function plushHead(parent, look = {}) {
+  oval(parent, look.skin ?? plushPurple, 0.21, 0.23, 0.2, 0, 0, 0);
   for (const x of [-0.075, 0.075]) oval(parent, ink, 0.026, 0.038, 0.014, x, 0.015, -0.187);
   add(parent, new THREE.TorusGeometry(0.04, 0.01, 6, 20, Math.PI), ink, 0, -0.07, -0.2).rotation.z = Math.PI;
   for (const x of [-0.04, 0.04]) add(parent, box(0.02, 0.035, 0.012), ink, x, -0.054, -0.197);
-  add(parent, new THREE.CylinderGeometry(0.8, 0.94, 0.055, 40, 1, true), headbandMat, 0, 0.12, 0)
+  if (look.glasses) {
+    for (const x of [-0.075, 0.075]) add(parent, new THREE.TorusGeometry(0.052, 0.008, 6, 18), ink, x, 0.015, -0.21);
+    add(parent, box(0.05, 0.01, 0.01), ink, 0, 0.025, -0.212);
+  }
+  const hat = look.hat ?? 'band', color = look.accent;
+  const cone = (r, h, sides) => new THREE.ConeGeometry(r, h, sides);
+  if (hat === 'band') add(parent, new THREE.CylinderGeometry(0.8, 0.94, 0.055, 40, 1, true), look.band ?? headbandMat, 0, 0.12, 0)
     .scale.set(0.215, 1, 0.205);
+  if (hat === 'cap') {
+    add(parent, new THREE.SphereGeometry(0.19, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), color, 0, 0.1, 0);
+    add(parent, box(0.18, 0.02, 0.14), color, 0, 0.115, -0.22);
+  }
+  if (hat === 'tophat') {
+    add(parent, new THREE.CylinderGeometry(0.2, 0.2, 0.025, 20), color, 0, 0.2, 0);
+    add(parent, new THREE.CylinderGeometry(0.12, 0.12, 0.2, 20), color, 0, 0.31, 0);
+  }
+  if (hat === 'crown') for (let i = 0; i < 6; i++) {
+    const a = i / 6 * Math.PI * 2;
+    add(parent, cone(0.045, 0.12, 4), color, Math.cos(a) * 0.1, 0.25, Math.sin(a) * 0.1);
+  }
+  if (hat === 'beanie') {
+    add(parent, cone(0.17, 0.22, 16), color, 0, 0.27, 0);
+    add(parent, ball(0.045), mat(0xffffff), 0, 0.39, 0);
+  }
+  if (hat === 'bow') for (const side of [-1, 1])
+    add(parent, cone(0.065, 0.13, 8), color, side * 0.065, 0.24, -0.02).rotation.z = side * Math.PI / 2;
+  if (hat === 'horns') for (const side of [-1, 1])
+    add(parent, cone(0.045, 0.16, 8), color, side * 0.12, 0.23, 0).rotation.z = -side * 0.5;
+  if (hat === 'antenna') {
+    add(parent, new THREE.CylinderGeometry(0.008, 0.008, 0.18, 6), ink, 0, 0.3, 0);
+    add(parent, ball(0.045), color, 0, 0.41, 0);
+  }
 }
 
-function plushBody(parent) {
-  oval(parent, plushRed, 0.21, 0.26, 0.17, 0, -0.46, 0.02);
-  add(parent, new THREE.CylinderGeometry(0.95, 0.95, 0.24, 24, 1, true, Math.PI - 0.85, 1.7), shirtPrint, 0, -0.46, 0.02)
+function plushBody(parent, look = {}) {
+  oval(parent, look.shirt ?? plushRed, 0.21, 0.26, 0.17, 0, -0.46, 0.02);
+  add(parent, new THREE.CylinderGeometry(0.95, 0.95, 0.24, 24, 1, true, Math.PI - 0.85, 1.7), look.print ?? shirtPrint, 0, -0.46, 0.02)
     .scale.set(0.224, 1, 0.183);
   for (const side of [-1, 1])
     oval(parent, plushTan, 0.065, 0.1, 0.075, side * 0.09, -0.75, -0.02).rotation.z = side * 0.25;
@@ -805,20 +866,44 @@ function prop(side) {
   return g;
 }
 
-for (const b of bots) {
+const SKINS = [0xb277b0, 0x7fb2e5, 0xf2a65a, 0x8fd18a, 0xf28ca8, 0xe8d35a, 0x9c8cf0, 0x6fd1c6,
+               0xc58f6b, 0xd9d9e3, 0xef6f6c, 0xa3c94f, 0x5f9ea0, 0xdda0dd, 0xffc8a2];
+const SHIRTS = [0x2f6fd0, 0x3f9b45, 0x8a3fb8, 0xe8862e, 0x2aa6a0, 0xd64580, 0xe0b81f, 0x5160c9,
+                0xb8322a, 0x4f8a2f, 0x7a5ad6, 0xd9642c, 0x2386b8, 0xa83a6e, 0x6c757d];
+const HATS = ['cap', 'tophat', 'crown', 'beanie', 'bow', 'horns', 'antenna', 'band'];
+const hex = c => '#' + c.toString(16).padStart(6, '0');
+
+bots.forEach((b, i) => {
+  const name = ['Banana', 'Mango', 'Coco', 'Kiwi', 'Pip', 'Waffle', 'Bean', 'Noodle', 'Pickle', 'Mochi',
+                'Taco', 'Blueberry', 'Peanut', 'Gumdrop', 'Nugget'][i];
+  const accent = SHIRTS[(i + 4) % SHIRTS.length];
+  const look = {
+    skin: mat(SKINS[i]), shirt: mat(SHIRTS[i]), accent: mat(accent),
+    hat: HATS[i % HATS.length], glasses: i % 4 === 2,
+    print: new THREE.MeshLambertMaterial({ transparent: true, map: paint(512, 256, g => label(g, name, 256, 128, name.length > 7 ? 90 : 120)) }),
+    band: new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, map: paint(1024, 64, g => {
+      g.fillStyle = hex(accent); g.fillRect(0, 0, 1024, 64);
+      label(g, name.toUpperCase(), 512, 34, 42);
+    }) }),
+  };
+  const sleeve = new THREE.MeshLambertMaterial({ map: paint(8, 100, g => {
+    g.fillStyle = hex(SKINS[i]); g.fillRect(0, 0, 8, 100);
+    g.fillStyle = hex(SHIRTS[i]); g.fillRect(0, 65, 8, 35);
+  }) });
   b.body.children.filter(c => c.isMesh && c !== b.neck).forEach(c => b.body.remove(c));
-  plushBody(b.body);
+  plushBody(b.body, look);
   b.head.clear();
-  plushHead(b.head);
-  b.neck.material = plushPurple;
+  plushHead(b.head, look);
+  b.neck.material = look.skin;
   for (const h of b.hands) {
-    h.mesh.material = plushGrey;
-    h.arm.material = sleeveMat;
-    h.prop = prop(h.side);
-    h.prop.scale.setScalar(1 / HAND_R);     // the hand sphere is scaled down
-    h.mesh.add(h.prop);
+    h.mesh.material = look.skin;
+    h.arm.material = sleeve;
+    if ((i + (h.side > 0)) % 3 === 0) continue;   // some have an empty hand
+    const item = prop((i % 2 ? 1 : -1) * h.side);
+    item.scale.setScalar(1 / HAND_R);             // the hand sphere is scaled down
+    h.mesh.add(item);
   }
-}
+});
 
 face.clear();
 plushHead(face);
@@ -1026,7 +1111,7 @@ const rows = [
   ['roll', 'Rolling', ['On', 'Off']],
   ['arm', 'Arm length', ['Short', 'Normal', 'Long']],
   ['jump', 'Jump power', ['Low', 'Normal', 'High']],
-  ['bots', 'Bots', ['0', '3', '5']],
+  ['bots', 'Bots', ['0', '5', '15']],
   ['monster', 'Monster', ['Off', 'On']],
   [null, 'Stand upright'],
   [null, 'Backrooms / Square'],
@@ -1088,7 +1173,7 @@ function drawMenu() {
 function applySettings() {
   ARM = [1.1, 1.3, 1.6][settings.arm];
   JUMP = [1, 1.15, 1.4][settings.jump];
-  botsOn = [0, 3, 5][settings.bots];
+  botsOn = [0, 5, 15][settings.bots];
   bots.forEach((b, i) => {
     const on = !inBackrooms && i < botsOn;
     b.body.visible = on;
@@ -1324,6 +1409,11 @@ const lastHand = [new THREE.Vector3(), new THREE.Vector3()];
 
 function findPart(at) {
   let best = null, bestDist = 0.3;
+  // grabbing the middle of a body picks the whole bot up
+  for (const bot of bots.slice(0, inBackrooms ? 0 : botsOn)) {
+    const d = at.distanceTo(bot.pos.clone().add(new THREE.Vector3(0, -0.46, 0)));
+    if (!bot.carried && d < 0.28) return { bot, kind: 'body' };
+  }
   for (const bot of bots.slice(0, inBackrooms ? 0 : botsOn)) {
     const parts = [{ bot, kind: 'head', d: at.distanceTo(bot.head.getWorldPosition(new THREE.Vector3())) }];
     bot.hands.forEach(arm => {
@@ -1351,6 +1441,7 @@ function popOff(part, at) {
   } else {
     const hand = part.arm.mesh.clone(), limb = part.arm.arm.clone();
     hand.position.set(0, 0, 0);
+    limb.geometry = new THREE.CylinderGeometry(0.045, 0.045, 1, 8);   // its own straight copy
     limb.position.set(0, 0.22, 0);
     limb.quaternion.identity();
     limb.scale.set(1, 0.44, 1);
@@ -1411,14 +1502,25 @@ function updateRipping(dt) {
     const monster = settings.monster === 1;
     if (grip && !gripWas[i] && monster) {
       const part = findPart(at);
-      if (part) {
+      if (part?.kind === 'body') {
+        held[i] = { part };
+        part.bot.carried = at;          // follows this hand
+        h.source.gamepad.hapticActuators?.[0]?.pulse(0.6, 60);
+        thud(900, 0.4);
+      } else if (part) {
         held[i] = { part, start: at.clone(), item: null, buzz: 0 };
         part.bot.tug = { arm: part.arm, at: at.clone() };
       }
     }
     const g = held[i];
-    if (g && (!grip || !monster)) {          // let go: throw it, or let it snap back
-      if (g.item) {
+    if (g && (!grip || !monster || inBackrooms)) {   // let go: throw it, or let it snap back
+      if (g.part.kind === 'body') {
+        const bot = g.part.bot;
+        bot.carried = null;
+        bot.vel.copy(at).sub(lastHand[i]).divideScalar(dt).clampLength(0, 8);
+        bot.flee(at);
+        bot.stun = 0.8;
+      } else if (g.item) {
         g.item.held = false;
         g.item.age = 0;
         g.item.vel.copy(at).sub(lastHand[i]).divideScalar(dt).clampLength(0, 8);
@@ -1429,7 +1531,7 @@ function updateRipping(dt) {
         thud(1200, 0.4);
       }
       held[i] = null;
-    } else if (g) {
+    } else if (g && g.part.kind !== 'body') {
       if (g.item) g.item.obj.position.copy(at);
       else {
         const pull = at.distanceTo(g.start);
@@ -1752,6 +1854,10 @@ function updateStalker(dt, time) {
   });
   ground.receiveShadow = true;
   blades.castShadow = trunks.castShadow = leaves.castShadow = false;
+  for (const b of bots) {
+    for (const o of [b.body, ...b.hands.flatMap(h => [h.mesh, h.arm])])
+      o.traverse(m => { if (m.isMesh) m.castShadow = m.geometry.type === 'SphereGeometry' && m.scale.x > 0.15; });
+  }
 })();
 
 // Impact sounds, generated in code so there are no files to load
